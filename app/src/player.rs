@@ -302,8 +302,13 @@ impl ActivePlayer {
                 .expect("Couldn't create wgpu rendering backend");
             RENDER_INFO.with(|i| *i.borrow_mut() = Some(renderer.debug_info().to_string()));
             // AQW build: with the render thread on, pictures are recorded there (see
-            // `ruffle_render_wgpu::render_thread`).
-            if ruffle_render_wgpu::render_thread::enabled() {
+            // `ruffle_render_wgpu::render_thread`). Never wrap OpenGL in a second thread:
+            // WGL/GLX contexts are thread-affine and cross-thread context switches corrupt
+            // FBO/stencil state.
+            if ruffle_render_wgpu::render_thread::enabled()
+                && !crate::mugetsu::is_opengl_backend()
+                && !crate::mugetsu::is_dx12_safe_drawing()
+            {
                 Box::new(ruffle_render_wgpu::render_thread::ThreadedBackend::new(
                     renderer,
                 ))

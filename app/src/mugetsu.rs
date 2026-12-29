@@ -952,6 +952,13 @@ fn crash_marker(marker: &str) -> Option<PathBuf> {
 
 // --- Intel graphics -----------------------------------------------------------------------
 
+/// PCI vendor IDs whose DirectX 12 drivers exhibit flashing colored/white boxes or missing UI
+/// layers under Mugetsu's aggressive transient-heap, atlas, pass-merge, and filter-batch
+/// optimizations: Intel (`0x8086`, e.g. Iris Xe / UHD) and Qualcomm Adreno (`0x5143` / `"QCOM"`).
+pub fn is_dx12_safe_drawing_vendor(vendor: u32) -> bool {
+    matches!(vendor, 0x8086 | 0x5143 | 0x4D4F_4351)
+}
+
 /// The name of the graphics chip Mugetsu will draw with (the one Windows lists first for
 /// high performance, or for low power with `--power low`), if it is Intel's. Intel's Vulkan
 /// driver crashed in different ways on several of its chips (UHD 620 when creating the
@@ -964,8 +971,7 @@ fn crash_marker(marker: &str) -> Option<PathBuf> {
 /// a black window with Vulkan and works with DirectX 12 (2026-10, IdeaPad 5 2-in-1).
 pub fn intel_graphics(low_power: bool) -> Option<String> {
     let (vendor, name) = preferred_adapter(low_power)?;
-    // Intel; Qualcomm reports its PCI id 0x5143 or "QCOM" (0x4D4F4351).
-    matches!(vendor, 0x8086 | 0x5143 | 0x4D4F_4351).then_some(name)
+    is_dx12_safe_drawing_vendor(vendor).then_some(name)
 }
 
 /// The PCI vendor id and name of the graphics chip Windows lists first for high performance
@@ -1021,6 +1027,55 @@ const SAFE_DRAWING: [&str; 5] = [
     "RUFFLE_NO_PASS_MERGE",
     "RUFFLE_SLOW_MULTIPLY",
 ];
+
+/// OpenGL (`wgpu::Backend::Gl`) safe-drawing switches.
+///
+/// On wgpu's OpenGL/GLES backend (especially Intel Iris Xe desktop OpenGL drivers), merging
+/// render passes and packing layers into shared atlas sub-rects breaks stencil clipping and
+/// offscreen FBO state (causing AQW monster HP bars to overflow outside their UI mask and
+/// skill cooldown overlays to glitch/flash). Disabling pass merging, layer atlases, and
+/// batched `cacheAsBitmap` passes keeps each mask/layer on its own clean FBO while keeping
+/// CPU-side speed-ups (`lean-scripts`, `lean-frames`, `lean-render`, `pick-bounds`,
+/// `early-scripts`) active.
+const OPENGL_SAFE_DRAWING: [&str; 3] = [
+    "RUFFLE_NO_ATLAS",
+    "RUFFLE_NO_CACHE_BATCH",
+    "RUFFLE_NO_PASS_MERGE",
+];
+
+/// `DEFAULT_ON` switches kept OFF on OpenGL unless explicitly re-enabled by file:
+/// - `RUFFLE_PAGE_BLENDS`: reads directly from atlas pages (disabled on OpenGL).
+/// - `RUFFLE_SHAPE_UPLOADS`: submits separate encoders that contend with the thread-affine
+///   WGL/GLX OpenGL context.
+/// - `RUFFLE_SHARP_SNAPSHOTS`: extra scaled offscreen draws for darkened skill/aura cooldown
+///   icons that flicker/corrupt under OpenGL FBO state tracking.
+const OPENGL_SKIP_DEFAULT_ON: [&str; 3] = [
+    "RUFFLE_PAGE_BLENDS",
+    "RUFFLE_SHAPE_UPLOADS",
+    "RUFFLE_SHARP_SNAPSHOTS",
+];
+
+/// `DEFAULT_ON` switches kept OFF on Intel / Qualcomm DirectX 12 adapters unless explicitly
+/// re-enabled by file:
+/// - `RUFFLE_PAGE_BLENDS`: reads directly from shared atlas pages (disabled alongside the atlas).
+/// - `RUFFLE_SHAPE_UPLOADS`: submits separate out-of-band upload encoders that can race UMA
+///   buffer/resource state on Intel Iris Xe DX12 drivers.
+/// - `RUFFLE_SHARP_SNAPSHOTS`: extra scaled offscreen renders for darkened skill/aura cooldown
+///   icons on the UI bar that flash colored/white boxes on Intel Iris Xe DX12.
+const DX12_SKIP_DEFAULT_ON: [&str; 3] = [
+    "RUFFLE_PAGE_BLENDS",
+    "RUFFLE_SHAPE_UPLOADS",
+    "RUFFLE_SHARP_SNAPSHOTS",
+];
+
+/// Backend-specific safe-drawing profile selected in `main` before wgpu initializes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DrawingProfile {
+    #[default]
+    Default,
+    OpenGl,
+    Dx12Safe,
+}
 
 /// The speed-ups of 2.0.0 (file, variable, the file that turns it off): ON when AQW is played,
 /// unless their `no-...` file or `safe-drawing` is next to the exe. The code that reads each
@@ -1090,22 +1145,34 @@ const BY_FILE: [(&str, &str); 11] = [
     ("pick-stats", "RUFFLE_PICK_STATS"),
 ];
 
-/// The variables to set for the files next to the exe (`flag`) and the saved frame
-/// interpolation setting: see `apply_drawing_switches`.
-fn drawing_variables(flag: impl Fn(&str) -> bool, interpolation: bool) -> Vec<&'static str> {
+/// The variables to set for the files next to the exe (`flag`), the saved frame
+/// interpolation setting, and the selected backend `profile`: see `apply_drawing_switches`.
+fn drawing_variables(
+    flag: impl Fn(&str) -> bool,
+    interpolation: bool,
+    profile: DrawingProfile,
+) -> Vec<&'static str> {
     let mut vars = Vec::new();
     let safe = flag("safe-drawing");
-    if safe {
+    if safe || profile == DrawingProfile::Dx12Safe {
         vars.extend(SAFE_DRAWING);
+    } else if profile == DrawingProfile::OpenGl {
+        vars.extend(OPENGL_SAFE_DRAWING);
     }
     for (file, var, off) in DEFAULT_ON {
-        // Its own file brings one back under `safe-drawing` (to find the one at fault).
-        if !flag(off) && (flag(file) || !safe) {
+        let blocked = safe
+            || (profile == DrawingProfile::OpenGl && OPENGL_SKIP_DEFAULT_ON.contains(&var))
+            || (profile == DrawingProfile::Dx12Safe && DX12_SKIP_DEFAULT_ON.contains(&var));
+        // Its own file brings one back under `safe-drawing`, OpenGL, or Intel/Qualcomm DX12
+        // (to find the one at fault).
+        if !flag(off) && (flag(file) || !blocked) {
             vars.push(var);
         }
     }
-    // (Only where it has been tried: on Windows, with Vulkan and DirectX 12.)
-    if interpolation && !safe && cfg!(windows) {
+    // (Only where it has been tried: on Windows, with default-profile Vulkan and DirectX 12 —
+    // never OpenGL, whose WGL context is thread-affine, and not on Intel/Qualcomm DX12 where
+    // out-of-band uploads/offscreen pooling cause flashing colored UI boxes.)
+    if interpolation && !safe && profile == DrawingProfile::Default && cfg!(windows) {
         vars.push(RENDER_THREAD);
     }
     for (file, var) in BY_FILE {
@@ -1113,8 +1180,12 @@ fn drawing_variables(flag: impl Fn(&str) -> bool, interpolation: bool) -> Vec<&'
             vars.push(var);
         }
     }
-    // The render thread counts on new shapes having their own uploads: never without them.
-    if flag("no-render-thread") || !vars.contains(&"RUFFLE_SHAPE_UPLOADS") {
+    // The render thread counts on new shapes having their own uploads and must stay off on
+    // OpenGL and Intel/Qualcomm DX12 safe-drawing mode.
+    if flag("no-render-thread")
+        || profile != DrawingProfile::Default
+        || !vars.contains(&"RUFFLE_SHAPE_UPLOADS")
+    {
         vars.retain(|var| *var != RENDER_THREAD);
     }
     vars
@@ -1124,8 +1195,10 @@ fn drawing_variables(flag: impl Fn(&str) -> bool, interpolation: bool) -> Vec<&'
 /// it is off now: then turning interpolation on only pays in full after that restart.
 pub fn render_thread_needs_restart() -> bool {
     plays_aqw()
+        && !is_opengl_backend()
+        && !is_dx12_safe_drawing()
         && !ruffle_render_wgpu::render_thread::enabled()
-        && drawing_variables(exe_flag, true).contains(&RENDER_THREAD)
+        && drawing_variables(exe_flag, true, DrawingProfile::Default).contains(&RENDER_THREAD)
 }
 
 /// Called in `main` before any other thread exists, when AQW is played. The speed-ups of
@@ -1133,10 +1206,12 @@ pub fn render_thread_needs_restart() -> bool {
 /// speed-ups off (Ruffle's plain ways of drawing); `no-lean-scripts`, `no-lean-frames`,
 /// `no-lean-render`, `no-page-blends`, `no-shape-uploads`, `no-pick-bounds`,
 /// `no-shared-shapes`, `no-pass-merge` and `slow-multiply` turn single ones off (`no-atlas`,
-/// `no-glow-batch` and `no-cache-steps` are checked while running).
-pub fn apply_drawing_switches() {
+/// `no-glow-batch` and `no-cache-steps` are checked while running). `profile` automatically
+/// disables GPU offscreen/atlas/pass-merge switches that corrupt UI rendering on desktop
+/// OpenGL or Intel/Qualcomm DirectX 12 drivers.
+pub fn apply_drawing_switches(profile: DrawingProfile) {
     let mut set_here = Vec::new();
-    for var in drawing_variables(exe_flag, saved_interpolation()) {
+    for var in drawing_variables(exe_flag, saved_interpolation(), profile) {
         // A value given from outside stays (`RUFFLE_LEAN_RENDER=every`, for tests).
         if std::env::var_os(var).is_none() {
             // SAFETY: called in `main`, before any other thread exists.
@@ -1156,6 +1231,13 @@ static SET_HERE: OnceLock<Vec<&'static str>> = OnceLock::new();
 /// Render Driver / WARP).
 static SOFTWARE_ADAPTER: AtomicBool = AtomicBool::new(false);
 
+/// Whether the active wgpu adapter uses the OpenGL / OpenGL ES backend (`wgpu::Backend::Gl`).
+static OPENGL_BACKEND: AtomicBool = AtomicBool::new(false);
+
+/// Whether the active wgpu adapter uses DirectX 12 with safe-drawing defaults (Intel Iris Xe /
+/// UHD and Qualcomm Adreno drivers).
+static DX12_SAFE_DRAWING: AtomicBool = AtomicBool::new(false);
+
 /// Default shape-geometry soft thresholds (MB) before unused shapes are evicted earlier.
 const SOFTWARE_SHAPE_STORE_MB: u64 = 64;
 const BUILT_IN_SHAPE_STORE_MB: u64 = 128;
@@ -1164,6 +1246,59 @@ const DISCRETE_SHAPE_STORE_MB: u64 = 256;
 /// Returns whether the active wgpu adapter is a software adapter (`wgpu::DeviceType::Cpu`).
 pub fn is_software_adapter() -> bool {
     SOFTWARE_ADAPTER.load(Ordering::Relaxed)
+}
+
+/// Returns whether the active wgpu adapter uses OpenGL (`wgpu::Backend::Gl`).
+pub fn is_opengl_backend() -> bool {
+    OPENGL_BACKEND.load(Ordering::Relaxed)
+}
+
+/// Returns whether DirectX 12 safe-drawing defaults are active for the current adapter.
+pub fn is_dx12_safe_drawing() -> bool {
+    DX12_SAFE_DRAWING.load(Ordering::Relaxed)
+}
+
+/// Returns whether runtime offscreen pooling/batching features (`atlas`, `cache_batch`,
+/// `layer_cache`) must remain disabled for the active backend/adapter.
+pub fn safe_offscreen_drawing() -> bool {
+    is_opengl_backend() || is_dx12_safe_drawing() || exe_flag("safe-drawing")
+}
+
+/// Applies OpenGL-safe renderer defaults once wgpu has selected `wgpu::Backend::Gl`.
+///
+/// Disables transient FBO texture reuse, layer atlas packing, batched `cacheAsBitmap` filter
+/// passes, and cached blend layers so stencil masks (such as AQW monster HP bars) and dynamic
+/// skill cooldown icons render cleanly on Intel Iris Xe and other desktop OpenGL drivers.
+pub fn apply_opengl_backend_defaults(adapter_name: &str) {
+    OPENGL_BACKEND.store(true, Ordering::Relaxed);
+    ruffle_render_wgpu::set_transient_textures_enabled(false);
+    ruffle_render_wgpu::set_atlas_enabled(false);
+    ruffle_render_wgpu::set_cache_batch_enabled(false);
+    ruffle_render_wgpu::layer_cache::set_enabled(false);
+    tracing::info!(
+        "OpenGL backend active ({adapter_name}); keeping presentation/rendering single-threaded \
+        and disabling pass merging, layer atlas, cache batching, layer cache, and transient \
+        textures for stencil/mask stability"
+    );
+}
+
+/// Applies DirectX 12 safe-drawing defaults once wgpu has selected `wgpu::Backend::Dx12` on an
+/// Intel or Qualcomm adapter.
+///
+/// Disables transient texture heap aliasing, shared layer atlas packing, batched
+/// `cacheAsBitmap` filter passes, and cached blend layers so Intel Iris Xe (Gen12 CCS/UMA)
+/// and Qualcomm Adreno DX12 drivers do not flash colored or white boxes over UI elements.
+pub fn apply_dx12_safe_drawing_defaults(adapter_name: &str) {
+    DX12_SAFE_DRAWING.store(true, Ordering::Relaxed);
+    ruffle_render_wgpu::set_transient_textures_enabled(false);
+    ruffle_render_wgpu::set_atlas_enabled(false);
+    ruffle_render_wgpu::set_cache_batch_enabled(false);
+    ruffle_render_wgpu::layer_cache::set_enabled(false);
+    tracing::info!(
+        "DirectX 12 safe-drawing active ({adapter_name}); disabling transient texture heaps, \
+        shared shapes, layer atlas, cache batching, pass merging, fast multiply, and layer \
+        cache to prevent flashing colored UI boxes"
+    );
 }
 
 /// Resolves whether the dedicated 2D CPU renderer (`ruffle_render_software` / `vello_cpu`)
@@ -1740,11 +1875,35 @@ mod tests {
 
     /// Without frame interpolation.
     fn variables(files: &[&str]) -> Vec<&'static str> {
-        super::drawing_variables(|name| files.contains(&name), false)
+        super::drawing_variables(
+            |name| files.contains(&name),
+            false,
+            super::DrawingProfile::Default,
+        )
     }
 
     fn interpolating(files: &[&str]) -> Vec<&'static str> {
-        super::drawing_variables(|name| files.contains(&name), true)
+        super::drawing_variables(
+            |name| files.contains(&name),
+            true,
+            super::DrawingProfile::Default,
+        )
+    }
+
+    fn opengl_variables(files: &[&str], interpolation: bool) -> Vec<&'static str> {
+        super::drawing_variables(
+            |name| files.contains(&name),
+            interpolation,
+            super::DrawingProfile::OpenGl,
+        )
+    }
+
+    fn dx12_safe_variables(files: &[&str], interpolation: bool) -> Vec<&'static str> {
+        super::drawing_variables(
+            |name| files.contains(&name),
+            interpolation,
+            super::DrawingProfile::Dx12Safe,
+        )
     }
 
     #[test]
@@ -1828,6 +1987,78 @@ mod tests {
         }
         assert!(!vars.contains(&"RUFFLE_LEAN_POOLS"));
         assert_eq!(vars.len(), NEW.len() + 3);
+    }
+
+    #[test]
+    fn opengl_disables_fbo_atlas_pass_merge_and_threading_while_keeping_cpu_speedups() {
+        for interpolation in [false, true] {
+            let vars = opengl_variables(&[], interpolation);
+            for expected_off in super::OPENGL_SAFE_DRAWING {
+                assert!(vars.contains(&expected_off), "missing {expected_off}");
+            }
+            for expected_cpu in [
+                "RUFFLE_LEAN_SCRIPTS",
+                "RUFFLE_LEAN_FRAMES",
+                "RUFFLE_LEAN_RENDER",
+                "RUFFLE_PICK_BOUNDS",
+                "RUFFLE_EARLY_SCRIPTS",
+            ] {
+                assert!(vars.contains(&expected_cpu), "missing {expected_cpu}");
+            }
+            for skipped in super::OPENGL_SKIP_DEFAULT_ON {
+                assert!(!vars.contains(&skipped), "should skip {skipped} on OpenGL");
+            }
+            assert!(
+                !vars.contains(&THREAD),
+                "render thread must stay off on OpenGL"
+            );
+        }
+        // Even with an explicit `render-thread` file, OpenGL stays single-threaded.
+        let vars = opengl_variables(&["render-thread", "shape-uploads"], true);
+        assert!(!vars.contains(&THREAD));
+        // Combined with `safe-drawing`, no duplicate entries are emitted.
+        let safe_gl = opengl_variables(&["safe-drawing"], true);
+        assert_eq!(safe_gl, super::SAFE_DRAWING);
+    }
+
+    #[test]
+    fn dx12_safe_disables_gpu_pooling_and_pass_merge_while_keeping_cpu_speedups() {
+        for interpolation in [false, true] {
+            let vars = dx12_safe_variables(&[], interpolation);
+            for expected_off in super::SAFE_DRAWING {
+                assert!(vars.contains(&expected_off), "missing {expected_off}");
+            }
+            for expected_cpu in [
+                "RUFFLE_LEAN_SCRIPTS",
+                "RUFFLE_LEAN_FRAMES",
+                "RUFFLE_LEAN_RENDER",
+                "RUFFLE_PICK_BOUNDS",
+                "RUFFLE_EARLY_SCRIPTS",
+            ] {
+                assert!(vars.contains(&expected_cpu), "missing {expected_cpu}");
+            }
+            for skipped in super::DX12_SKIP_DEFAULT_ON {
+                assert!(
+                    !vars.contains(&skipped),
+                    "should skip {skipped} under DX12 safe-drawing"
+                );
+            }
+            assert!(
+                !vars.contains(&THREAD),
+                "render thread must stay off under DX12 safe-drawing"
+            );
+        }
+        let vars = dx12_safe_variables(&["render-thread", "shape-uploads"], true);
+        assert!(!vars.contains(&THREAD));
+        // Combined with `safe-drawing`, no duplicate entries are emitted.
+        let safe_dx12 = dx12_safe_variables(&["safe-drawing"], true);
+        assert_eq!(safe_dx12, super::SAFE_DRAWING);
+        // Vendor filter targets Intel and Qualcomm only, not NVIDIA/AMD.
+        assert!(super::is_dx12_safe_drawing_vendor(0x8086));
+        assert!(super::is_dx12_safe_drawing_vendor(0x5143));
+        assert!(super::is_dx12_safe_drawing_vendor(0x4D4F_4351));
+        assert!(!super::is_dx12_safe_drawing_vendor(0x10DE));
+        assert!(!super::is_dx12_safe_drawing_vendor(0x1002));
     }
 }
 

@@ -285,7 +285,20 @@ fn default_launch_args() -> Vec<std::ffi::OsString> {
         .windows(2)
         .any(|pair| (is(&pair[0], "--power") || is(&pair[0], "-p")) && is(&pair[1], "low"))
         || args.iter().any(|a| is(a, "--power=low"));
-    mugetsu::apply_drawing_switches();
+    let cli_graphics = args
+        .windows(2)
+        .find_map(|pair| {
+            (is(&pair[0], "--graphics") || is(&pair[0], "-g"))
+                .then(|| pair[1].to_str())
+                .flatten()
+        })
+        .or_else(|| {
+            args.iter().skip(1).find_map(|a| {
+                let (flag, val) = a.to_str()?.split_once('=')?;
+                (flag.eq_ignore_ascii_case("--graphics") || flag.eq_ignore_ascii_case("-g"))
+                    .then_some(val)
+            })
+        });
     let graphics = if given("--graphics") || given("-g") {
         "vulkan" // unused: the given option wins
     } else if let Some(chosen) = mugetsu::saved_graphics() {
@@ -316,6 +329,19 @@ fn default_launch_args() -> Vec<std::ffi::OsString> {
     } else {
         "vulkan"
     };
+    let effective_graphics = cli_graphics.unwrap_or(graphics);
+    let drawing_profile = if effective_graphics.eq_ignore_ascii_case("gl") {
+        mugetsu::DrawingProfile::OpenGl
+    } else if cfg!(windows)
+        && (effective_graphics.eq_ignore_ascii_case("dx12")
+            || effective_graphics.eq_ignore_ascii_case("default"))
+        && mugetsu::intel_graphics(low_power).is_some()
+    {
+        mugetsu::DrawingProfile::Dx12Safe
+    } else {
+        mugetsu::DrawingProfile::Default
+    };
+    mugetsu::apply_drawing_switches(drawing_profile);
     // (option, short form, value)
     let mut defaults: Vec<(&str, Option<&str>, Option<&str>)> = vec![
         ("--tcp-connections", None, Some("allow")),

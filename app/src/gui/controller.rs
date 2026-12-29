@@ -263,6 +263,13 @@ impl GuiController {
             adapter_info.name,
             adapter_info.device_type
         );
+        if adapter_info.backend == wgpu::Backend::Gl {
+            crate::mugetsu::apply_opengl_backend_defaults(&adapter_info.name);
+        } else if adapter_info.backend == wgpu::Backend::Dx12
+            && crate::mugetsu::is_dx12_safe_drawing_vendor(adapter_info.vendor)
+        {
+            crate::mugetsu::apply_dx12_safe_drawing_defaults(&adapter_info.name);
+        }
         if adapter_info.device_type == wgpu::DeviceType::Cpu {
             crate::mugetsu::apply_software_adapter_defaults(&adapter_info.name);
             window.set_title(&crate::window_title());
@@ -409,7 +416,8 @@ impl GuiController {
                 config: surface_config,
             })),
             movie_view_renderer,
-            present: PresentThread::enabled().then(|| PresentThread::new("present")),
+            present: (PresentThread::enabled() && adapter_info.backend != wgpu::Backend::Gl)
+                .then(|| PresentThread::new("present")),
             present_state: Arc::new(PresentBackpressure::default()),
             movie_binds: None,
             size,
