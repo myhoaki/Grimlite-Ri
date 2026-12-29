@@ -255,11 +255,6 @@ fn default_launch_args() -> Vec<std::ffi::OsString> {
     ruffle_core::frame_interpolation::set_enabled(mugetsu::saved_interpolation());
     ruffle_core::set_shape_wait(mugetsu::shape_wait());
     ruffle_core::set_forgiving_removal(true);
-    // Flash-style edge smoothing (much lighter on laptops). MSAA was a choice in the menu
-    // until 2.0.0 (the user: not needed any more); an `msaa` file next to the exe still draws
-    // with it, as the way back should an item look wrong. What an earlier version saved
-    // (`mugetsu-edges.txt`) is not read any more.
-    ruffle_render::tessellator::set_flash_aa(!mugetsu::exe_flag("msaa"));
     mugetsu::load_show_fps();
     mugetsu::load_pacing();
     mugetsu::load_performance();
@@ -342,6 +337,15 @@ fn default_launch_args() -> Vec<std::ffi::OsString> {
         mugetsu::DrawingProfile::Default
     };
     mugetsu::apply_drawing_switches(drawing_profile);
+    // Flash-style edge smoothing (much lighter on laptops), except on Intel/Qualcomm DirectX 12
+    // safe-drawing where standard MSAA avoids single-sampled CCS/offscreen colored-box glitches
+    // on dynamic skillbar cooldowns (a `flash-aa` file next to the exe re-enables it there; an
+    // `msaa` file disables it everywhere).
+    let use_flash_aa = match drawing_profile {
+        mugetsu::DrawingProfile::Dx12Safe => mugetsu::exe_flag("flash-aa"),
+        _ => !mugetsu::exe_flag("msaa"),
+    };
+    ruffle_render::tessellator::set_flash_aa(use_flash_aa);
     // (option, short form, value)
     let mut defaults: Vec<(&str, Option<&str>, Option<&str>)> = vec![
         ("--tcp-connections", None, Some("allow")),

@@ -412,7 +412,7 @@ impl PerfStats {
                 .unwrap_or_default();
             tracing::info!(target: "ruffle_aqw_perf", "interpolation replay: {counts}{reason}");
         }
-        replay::set_enabled(!crate::mugetsu::exe_flag("no-replay"));
+        replay::set_enabled(!safe_offscreen && !crate::mugetsu::exe_flag("no-replay"));
         *self = PerfStats {
             window_start: Some(now),
             last_frame: self.last_frame,

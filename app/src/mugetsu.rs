@@ -1057,12 +1057,15 @@ const OPENGL_SKIP_DEFAULT_ON: [&str; 3] = [
 
 /// `DEFAULT_ON` switches kept OFF on Intel / Qualcomm DirectX 12 adapters unless explicitly
 /// re-enabled by file:
+/// - `RUFFLE_LEAN_RENDER`: caches and replays display-list command recordings across frames,
+///   which can leave stale or corrupted draw state on dynamic skill cooldown bars.
 /// - `RUFFLE_PAGE_BLENDS`: reads directly from shared atlas pages (disabled alongside the atlas).
 /// - `RUFFLE_SHAPE_UPLOADS`: submits separate out-of-band upload encoders that can race UMA
 ///   buffer/resource state on Intel Iris Xe DX12 drivers.
 /// - `RUFFLE_SHARP_SNAPSHOTS`: extra scaled offscreen renders for darkened skill/aura cooldown
 ///   icons on the UI bar that flash colored/white boxes on Intel Iris Xe DX12.
-const DX12_SKIP_DEFAULT_ON: [&str; 3] = [
+const DX12_SKIP_DEFAULT_ON: [&str; 4] = [
+    "RUFFLE_LEAN_RENDER",
     "RUFFLE_PAGE_BLENDS",
     "RUFFLE_SHAPE_UPLOADS",
     "RUFFLE_SHARP_SNAPSHOTS",
@@ -1288,20 +1291,26 @@ pub fn apply_opengl_backend_defaults(adapter_name: &str) {
 /// Intel or Qualcomm adapter.
 ///
 /// Disables transient texture heap aliasing, shared layer atlas packing, quantized
-/// `cacheAsBitmap` size steps, batched `cacheAsBitmap` filter passes, cached blend layers, and
-/// asynchronous presentation so Intel Iris Xe (Gen12 CCS/UMA) and Qualcomm Adreno DX12 drivers
-/// do not flash colored boxes or leave glitchy margin textures around skill cooldown icons.
+/// `cacheAsBitmap` size steps, batched `cacheAsBitmap` filter passes, cached blend layers,
+/// interpolation replay, single-sampled `flash_aa` skirts (falling back to standard MSAA unless
+/// `flash-aa` is explicitly requested), and asynchronous presentation so Intel Iris Xe (Gen12
+/// CCS/UMA) and Qualcomm Adreno DX12 drivers do not render colored boxes on skillbar cooldowns.
 pub fn apply_dx12_safe_drawing_defaults(adapter_name: &str) {
     DX12_SAFE_DRAWING.store(true, Ordering::Relaxed);
+    if !exe_flag("flash-aa") {
+        ruffle_render::tessellator::set_flash_aa(false);
+    }
     ruffle_render_wgpu::set_transient_textures_enabled(false);
     ruffle_render_wgpu::set_atlas_enabled(false);
     ruffle_core::set_cache_size_steps(false);
+    ruffle_core::interpolation_replay::set_enabled(false);
     ruffle_render_wgpu::set_cache_batch_enabled(false);
     ruffle_render_wgpu::layer_cache::set_enabled(false);
     tracing::info!(
-        "DirectX 12 safe-drawing active ({adapter_name}); keeping presentation/rendering \
-        single-threaded and disabling transient texture heaps, shared shapes, layer atlas, \
-        cache size steps, cache batching, pass merging, fast multiply, and layer cache"
+        "DirectX 12 safe-drawing active ({adapter_name}); using standard MSAA with \
+        single-threaded presentation/rendering and disabling transient texture heaps, shared \
+        shapes, lean render, interpolation replay, layer atlas, cache size steps, cache \
+        batching, pass merging, fast multiply, and layer cache"
     );
 }
 
@@ -2035,7 +2044,6 @@ mod tests {
             for expected_cpu in [
                 "RUFFLE_LEAN_SCRIPTS",
                 "RUFFLE_LEAN_FRAMES",
-                "RUFFLE_LEAN_RENDER",
                 "RUFFLE_PICK_BOUNDS",
                 "RUFFLE_EARLY_SCRIPTS",
             ] {
