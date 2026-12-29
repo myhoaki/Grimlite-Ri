@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Installs Grimlite Ri (and/or Grimlite Ri Headless) desktop launcher entries and icons
-# for the current user (no root required). Run from the extracted release folder.
-# Use `--uninstall` to remove the installed launcher entries and icons.
+# Installs Grimlite Ri desktop launcher entry and icons for the current user
+# (no root required). Run from the extracted release folder.
+# Use `--uninstall` to remove the installed launcher entry and icons.
 set -Eeuo pipefail
 
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -17,11 +17,10 @@ refresh_caches() {
 if [[ "${1:-}" == "--uninstall" ]]; then
     rm -f \
         "$APPS_DIR/grimlite-ri.desktop" \
-        "$APPS_DIR/grimlite-headless.desktop" \
         "$ICONS_DIR/256x256/apps/grimlite-ri.png" \
         "$ICONS_DIR/512x512/apps/grimlite-ri.png"
     refresh_caches
-    echo "Removed Grimlite Ri desktop entries and icons."
+    echo "Removed Grimlite Ri desktop entry and icons."
     exit 0
 fi
 
@@ -53,10 +52,9 @@ install_entry() {
 }
 
 install_entry "grimlite-ri" "grimlite-ri.desktop" " %u"
-install_entry "grimlite-headless" "grimlite-headless.desktop" ""
 
 if [[ "$INSTALLED_ANY" -eq 0 ]]; then
-    echo "Error: Neither grimlite-ri nor grimlite-headless executable was found next to this script." >&2
+    echo "Error: grimlite-ri executable was not found next to this script." >&2
     exit 1
 fi
 

@@ -1,5 +1,5 @@
 [workspace]
-members = ["host", "bot", "frontend", "egui_ui", "app", "headless", "android"]
+members = ["host", "bot", "frontend", "egui_ui", "app", "android"]
 default-members = ["app"]
 # `ruffle/` is our Froztt13/ruffle-aqw submodule (synced directly from ruffle-rs/ruffle + AQW patches).
 exclude = ["ruffle"]

@@ -416,7 +416,9 @@ impl GuiController {
                 config: surface_config,
             })),
             movie_view_renderer,
-            present: (PresentThread::enabled() && adapter_info.backend != wgpu::Backend::Gl)
+            present: (PresentThread::enabled()
+                && adapter_info.backend != wgpu::Backend::Gl
+                && !crate::mugetsu::is_dx12_safe_drawing())
                 .then(|| PresentThread::new("present")),
             present_state: Arc::new(PresentBackpressure::default()),
             movie_binds: None,

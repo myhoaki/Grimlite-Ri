@@ -69,21 +69,13 @@ jobs:
           chmod +x scripts/build-macos-app.sh
           ./scripts/build-macos-app.sh --release --no-build
 
-      - name: Build grimlite-headless (release)
-        run: cargo build --release -p grimlite-headless
-
-      - name: Package Grimlite Ri Headless.app
-        run: |
-          chmod +x scripts/build-macos-headless-app.sh
-          ./scripts/build-macos-headless-app.sh --release --no-build
-
       - name: Archive macOS artifacts
         run: |
           VERSION="${{ inputs.release_tag }}"
           if [ -z "$VERSION" ]; then
             VERSION="v$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)"
           fi
-          mkdir -p dist/macos_stage/licenses dist/macos_headless_stage/licenses
+          mkdir -p dist/macos_stage/licenses
           cp -R "target/release/bundle/Grimlite Ri.app" "dist/macos_stage/"
           cp LICENSE THIRD-PARTY-NOTICES.md "dist/macos_stage/"
           cp ruffle/LICENSE.md "dist/macos_stage/licenses/RUFFLE-LICENSE.md"
@@ -95,12 +87,6 @@ jobs:
           ditto -c -k --sequesterRsrc \
             "dist/macos_stage" \
             "dist/grimlite-ri-${VERSION}-macos-arm64.zip"
-          cp -R "target/release/bundle/Grimlite Ri Headless.app" "dist/macos_headless_stage/"
-          cp LICENSE THIRD-PARTY-NOTICES.md "dist/macos_headless_stage/"
-          cp ruffle/LICENSE.md "dist/macos_headless_stage/licenses/RUFFLE-LICENSE.md"
-          ditto -c -k --sequesterRsrc \
-            "dist/macos_headless_stage" \
-            "dist/grimlite-headless-${VERSION}-macos-arm64.zip"
 
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
@@ -135,9 +121,6 @@ jobs:
             --no-default-features `
             --features software_video,external_video,lzma,jpegxr
 
-      - name: Build grimlite-headless (release)
-        run: cargo build --release -p grimlite-headless
-
       - name: Archive Windows artifacts
         shell: pwsh
         run: |
@@ -146,7 +129,7 @@ jobs:
             $match = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
             $version = "v$($match.Matches.Groups[1].Value)"
           }
-          New-Item -ItemType Directory -Force -Path dist/win_stage/licenses, dist/win_headless_stage/licenses | Out-Null
+          New-Item -ItemType Directory -Force -Path dist/win_stage/licenses | Out-Null
           Copy-Item "target/release/grimlite-ri.exe" "dist/win_stage/"
           Copy-Item "LICENSE", "THIRD-PARTY-NOTICES.md" "dist/win_stage/"
           Copy-Item "ruffle/LICENSE.md" "dist/win_stage/licenses/RUFFLE-LICENSE.md"
@@ -156,11 +139,6 @@ jobs:
             Get-ChildItem "dist/win_stage/bots" -Filter ".DS_Store" -Recurse -Force | Remove-Item -Force -ErrorAction SilentlyContinue
           }
           Compress-Archive -Path "dist/win_stage/*" -DestinationPath "dist/grimlite-ri-$version-windows-x64.zip" -Force
-
-          Copy-Item "target/release/grimlite-headless.exe" "dist/win_headless_stage/"
-          Copy-Item "LICENSE", "THIRD-PARTY-NOTICES.md" "dist/win_headless_stage/"
-          Copy-Item "ruffle/LICENSE.md" "dist/win_headless_stage/licenses/RUFFLE-LICENSE.md"
-          Compress-Archive -Path "dist/win_headless_stage/*" -DestinationPath "dist/grimlite-headless-$version-windows-x64.zip" -Force
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -202,17 +180,14 @@ jobs:
             --no-default-features \
             --features software_video,external_video,lzma,jpegxr,fontconfig-dlopen
 
-      - name: Build grimlite-headless (release)
-        run: cargo build --release -p grimlite-headless
-
       - name: Package & archive Linux artifacts
         run: |
           chmod +x scripts/build-linux.sh app/packages/linux/install-desktop.sh
           VERSION="${{ inputs.release_tag }}"
           if [ -n "$VERSION" ]; then
-            ./scripts/build-linux.sh --release --target all --no-build --archive --version "$VERSION"
+            ./scripts/build-linux.sh --release --no-build --archive --version "$VERSION"
           else
-            ./scripts/build-linux.sh --release --target all --no-build --archive
+            ./scripts/build-linux.sh --release --no-build --archive
           fi
 
       - name: Upload Linux artifacts

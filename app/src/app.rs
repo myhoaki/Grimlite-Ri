@@ -343,9 +343,9 @@ impl PerfStats {
             .collect::<Vec<_>>()
             .join(", ");
         // AQW build: a `no-atlas` file next to the exe turns the layer atlas off from the next
-        // window on, for A/B comparisons in the same scene. Keep atlas, cache batching, and
-        // layer cache off on OpenGL, Intel/Qualcomm DirectX 12 safe-drawing, and under
-        // `safe-drawing` so they aren't re-enabled after 5 s.
+        // window on, for A/B comparisons in the same scene. Keep atlas, cache size steps, cache
+        // batching, and layer cache off on OpenGL, Intel/Qualcomm DirectX 12 safe-drawing, and
+        // under `safe-drawing` so they aren't re-enabled after 5 s.
         let safe_offscreen = crate::mugetsu::safe_offscreen_drawing();
         let atlas_was_on = ruffle_render_wgpu::atlas_enabled_now();
         ruffle_render_wgpu::set_atlas_enabled(
@@ -353,7 +353,9 @@ impl PerfStats {
         );
         // Same for the cacheAsBitmap size steps (`no-cache-steps`).
         let steps_were_on = ruffle_core::cache_size_steps();
-        ruffle_core::set_cache_size_steps(!crate::mugetsu::exe_flag("no-cache-steps"));
+        ruffle_core::set_cache_size_steps(
+            !safe_offscreen && !crate::mugetsu::exe_flag("no-cache-steps"),
+        );
         // And for batched cacheAsBitmap filters (`no-glow-batch`).
         let batch_was_on = ruffle_render_wgpu::cache_batch_enabled_now();
         ruffle_render_wgpu::set_cache_batch_enabled(
@@ -373,7 +375,7 @@ impl PerfStats {
             if atlas_was_on { "on" } else { "off" },
             if steps_were_on { "on" } else { "off" },
             if batch_was_on { "on" } else { "off" },
-            if ruffle_render_wgpu::present::PresentThread::enabled() && !is_gl { "on" } else { "off" },
+            if ruffle_render_wgpu::present::PresentThread::enabled() && !is_gl && !is_dx12_safe { "on" } else { "off" },
             if ruffle_render_wgpu::render_thread::enabled() && !is_gl && !is_dx12_safe { "on" } else { "off" },
             if layers_were_on { "on" } else { "off" },
             if ruffle_core::frame_interpolation::enabled() {

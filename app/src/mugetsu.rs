@@ -1258,46 +1258,50 @@ pub fn is_dx12_safe_drawing() -> bool {
     DX12_SAFE_DRAWING.load(Ordering::Relaxed)
 }
 
-/// Returns whether runtime offscreen pooling/batching features (`atlas`, `cache_batch`,
-/// `layer_cache`) must remain disabled for the active backend/adapter.
+/// Returns whether runtime offscreen pooling/batching features (`atlas`, `cache_size_steps`,
+/// `cache_batch`, `layer_cache`) must remain disabled for the active backend/adapter.
 pub fn safe_offscreen_drawing() -> bool {
     is_opengl_backend() || is_dx12_safe_drawing() || exe_flag("safe-drawing")
 }
 
 /// Applies OpenGL-safe renderer defaults once wgpu has selected `wgpu::Backend::Gl`.
 ///
-/// Disables transient FBO texture reuse, layer atlas packing, batched `cacheAsBitmap` filter
-/// passes, and cached blend layers so stencil masks (such as AQW monster HP bars) and dynamic
-/// skill cooldown icons render cleanly on Intel Iris Xe and other desktop OpenGL drivers.
+/// Disables transient FBO texture reuse, layer atlas packing, quantized `cacheAsBitmap` size
+/// steps, batched `cacheAsBitmap` filter passes, and cached blend layers so stencil masks
+/// (such as AQW monster HP bars) and dynamic skill cooldown icons render cleanly on Intel
+/// Iris Xe and other desktop OpenGL drivers.
 pub fn apply_opengl_backend_defaults(adapter_name: &str) {
     OPENGL_BACKEND.store(true, Ordering::Relaxed);
     ruffle_render_wgpu::set_transient_textures_enabled(false);
     ruffle_render_wgpu::set_atlas_enabled(false);
+    ruffle_core::set_cache_size_steps(false);
     ruffle_render_wgpu::set_cache_batch_enabled(false);
     ruffle_render_wgpu::layer_cache::set_enabled(false);
     tracing::info!(
         "OpenGL backend active ({adapter_name}); keeping presentation/rendering single-threaded \
-        and disabling pass merging, layer atlas, cache batching, layer cache, and transient \
-        textures for stencil/mask stability"
+        and disabling pass merging, layer atlas, cache size steps, cache batching, layer cache, \
+        and transient textures for stencil/mask stability"
     );
 }
 
 /// Applies DirectX 12 safe-drawing defaults once wgpu has selected `wgpu::Backend::Dx12` on an
 /// Intel or Qualcomm adapter.
 ///
-/// Disables transient texture heap aliasing, shared layer atlas packing, batched
-/// `cacheAsBitmap` filter passes, and cached blend layers so Intel Iris Xe (Gen12 CCS/UMA)
-/// and Qualcomm Adreno DX12 drivers do not flash colored or white boxes over UI elements.
+/// Disables transient texture heap aliasing, shared layer atlas packing, quantized
+/// `cacheAsBitmap` size steps, batched `cacheAsBitmap` filter passes, cached blend layers, and
+/// asynchronous presentation so Intel Iris Xe (Gen12 CCS/UMA) and Qualcomm Adreno DX12 drivers
+/// do not flash colored boxes or leave glitchy margin textures around skill cooldown icons.
 pub fn apply_dx12_safe_drawing_defaults(adapter_name: &str) {
     DX12_SAFE_DRAWING.store(true, Ordering::Relaxed);
     ruffle_render_wgpu::set_transient_textures_enabled(false);
     ruffle_render_wgpu::set_atlas_enabled(false);
+    ruffle_core::set_cache_size_steps(false);
     ruffle_render_wgpu::set_cache_batch_enabled(false);
     ruffle_render_wgpu::layer_cache::set_enabled(false);
     tracing::info!(
-        "DirectX 12 safe-drawing active ({adapter_name}); disabling transient texture heaps, \
-        shared shapes, layer atlas, cache batching, pass merging, fast multiply, and layer \
-        cache to prevent flashing colored UI boxes"
+        "DirectX 12 safe-drawing active ({adapter_name}); keeping presentation/rendering \
+        single-threaded and disabling transient texture heaps, shared shapes, layer atlas, \
+        cache size steps, cache batching, pass merging, fast multiply, and layer cache"
     );
 }
 
